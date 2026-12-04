@@ -315,6 +315,7 @@ type fakeResourceLock struct {
 	lockName    string
 	record      *resourcelock.LeaderElectionRecord
 	getError    error
+	createError error
 	updateError error
 	lock        sync.Mutex
 }
@@ -380,7 +381,7 @@ func (o *fakeResourceLock) Create(ctx context.Context, ler resourcelock.LeaderEl
 
 	klog.FromContext(ctx).WithName("fakeResourceLock").Info("Create")
 	o.record = &ler
-	return nil
+	return o.createError
 }
 
 func (o *fakeResourceLock) Update(ctx context.Context, ler resourcelock.LeaderElectionRecord) error {

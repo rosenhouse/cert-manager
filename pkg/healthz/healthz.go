@@ -37,8 +37,7 @@ const (
 )
 
 // Server responds to HTTP requests to a /livez endpoint and responds with an
-// error if the LeaderElector has exited or has not observed the
-// LeaderElectionRecord for a given amount of time.
+// error if any of its health checks fail.
 type Server struct {
 	server *http.Server
 	// LeaderHealthzAdaptor is public so that it can be retrieved by the caller
@@ -53,8 +52,15 @@ type Server struct {
 func NewServer(leaderElectionHealthzAdaptorTimeout time.Duration) *Server {
 	leaderHealthzAdaptor := leaderelection.NewLeaderHealthzAdaptor(leaderElectionHealthzAdaptorTimeout)
 	clockHealthAdaptor := NewClockHealthAdaptor(clock.RealClock{})
+	s := NewServerWithChecks(leaderHealthzAdaptor, clockHealthAdaptor)
+	s.LeaderHealthzAdaptor = leaderHealthzAdaptor
+	return s
+}
+
+// NewServerWithChecks creates a new healthz.Server with the supplied checks.
+func NewServerWithChecks(checks ...healthz.HealthChecker) *Server {
 	mux := http.NewServeMux()
-	healthz.InstallLivezHandler(mux, leaderHealthzAdaptor, clockHealthAdaptor)
+	healthz.InstallLivezHandler(mux, checks...)
 	return &Server{
 		server: &http.Server{
 			ReadTimeout:    healthzServerReadTimeout,
@@ -62,7 +68,6 @@ func NewServer(leaderElectionHealthzAdaptorTimeout time.Duration) *Server {
 			MaxHeaderBytes: healthzServerMaxHeaderBytes,
 			Handler:        mux,
 		},
-		LeaderHealthzAdaptor: leaderHealthzAdaptor,
 	}
 }
 
