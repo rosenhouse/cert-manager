@@ -29,11 +29,13 @@ import (
 	"github.com/cert-manager/cert-manager/internal/buildinfo"
 	cmscheme "github.com/cert-manager/cert-manager/pkg/client/clientset/versioned/scheme"
 	"github.com/cert-manager/cert-manager/pkg/controller/cainjector"
+	"github.com/cert-manager/cert-manager/pkg/healthz"
 	logf "github.com/cert-manager/cert-manager/pkg/logs"
 	cmservertls "github.com/cert-manager/cert-manager/pkg/server/tls"
 	"github.com/cert-manager/cert-manager/pkg/server/tls/authority"
 	"github.com/cert-manager/cert-manager/pkg/util"
 	"github.com/cert-manager/cert-manager/pkg/util/profiling"
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	apiext "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -42,16 +44,21 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	kscheme "k8s.io/client-go/kubernetes/scheme"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
+	"k8s.io/client-go/tools/record"
 	ciphers "k8s.io/component-base/cli/flag"
 	apireg "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/leaderelection"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/recorder"
 )
 
 const (
@@ -63,6 +70,12 @@ const (
 	// * controller-runtime:
 	//   https://github.com/kubernetes-sigs/controller-runtime/blob/1ea2be573f7887a9fbd766e9a921c5af344da6eb/pkg/internal/httpserver/server.go#L14
 	defaultReadHeaderTimeout = 32 * time.Second
+
+	leaderElectionID = "cert-manager-cainjector-leader-election"
+
+	// How long after its lease has expired a leader is given to exit, before
+	// the liveness check fails. The same as the default of the controller.
+	leaderElectionHealthzTimeout = 20 * time.Second
 )
 
 // The metrics endpoint serves the controller-runtime registry, so register the
@@ -71,10 +84,99 @@ func init() {
 	ctrlmetrics.Registry.MustRegister(buildinfo.NewCollector())
 }
 
-func Run(opts *config.CAInjectorConfiguration, ctx context.Context) error {
+// Run starts cainjector. The livenessClock is used by the leader election
+// health check.
+func Run(opts *config.CAInjectorConfiguration, ctx context.Context, livenessClock clock.PassiveClock) error {
 	log := logf.FromContext(ctx)
 
 	restConfig := util.RestConfigWithUserAgent(ctrl.GetConfigOrDie(), "cainjector")
+
+	// The manager has no option for a leader election health check, so the
+	// lock is created here and given to the manager wrapped in the check.
+	leaderElectionLock, err := newLeaderElectionLock(ctx, restConfig, opts)
+	if err != nil {
+		return fmt.Errorf("error creating leader election lock: %v", err)
+	}
+	leaderElectionWatchdog := healthz.NewLeaderElectionWatchdog(leaderElectionLock, livenessClock, opts.LeaderElectionConfig.LeaseDuration, leaderElectionHealthzTimeout)
+
+	healthzServer := healthz.NewServerWithChecks(leaderElectionWatchdog)
+	lc := net.ListenConfig{}
+	healthzListener, err := lc.Listen(ctx, "tcp", opts.HealthzListenAddress)
+	if err != nil {
+		return fmt.Errorf("failed to listen on healthz address %s: %v", opts.HealthzListenAddress, err)
+	}
+
+	// The healthz server is not run by the manager, because it must answer
+	// while cainjector waits for the CRDs, before the manager is started.
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		log.V(logf.InfoLevel).Info("starting healthz server", "address", healthzListener.Addr())
+		if err := healthzServer.Start(ctx, healthzListener); err != nil {
+			if ctx.Err() == nil {
+				return err
+			}
+			// Don't fail a shutdown because the healthz server was slow to stop.
+			log.Error(err, "failed to shut down healthz server")
+		}
+		return nil
+	})
+	g.Go(func() error {
+		return runManager(ctx, opts, restConfig, leaderElectionWatchdog)
+	})
+	return g.Wait()
+}
+
+// newLeaderElectionLock creates the lock that the manager would otherwise
+// create for itself, or nil if leader election is disabled.
+// The lock has its own event recorder, because the manager stops the
+// recorders which it shares before it stops leader election.
+func newLeaderElectionLock(ctx context.Context, restConfig *rest.Config, opts *config.CAInjectorConfiguration) (resourcelock.Interface, error) {
+	if !opts.LeaderElectionConfig.Enabled {
+		return nil, nil
+	}
+
+	coreClient, err := corev1client.NewForConfig(restConfig)
+	if err != nil {
+		return nil, err
+	}
+	eventBroadcaster := record.NewBroadcaster()
+	eventBroadcaster.StartRecordingToSink(&corev1client.EventSinkImpl{Interface: coreClient.Events("")})
+	log := logf.FromContext(ctx, "events")
+	eventBroadcaster.StartEventWatcher(func(e *corev1.Event) {
+		log.V(1).Info(e.Message, "type", e.Type, "object", e.InvolvedObject, "reason", e.Reason)
+	})
+
+	return leaderelection.NewResourceLock(
+		rest.CopyConfig(restConfig),
+		leaderElectionEventRecorders{eventBroadcaster},
+		leaderelection.Options{
+			LeaderElection:             true,
+			LeaderElectionResourceLock: resourcelock.LeasesResourceLock,
+			LeaderElectionNamespace:    opts.LeaderElectionConfig.Namespace,
+			LeaderElectionID:           leaderElectionID,
+			RenewDeadline:              opts.LeaderElectionConfig.RenewDeadline,
+			LeaderLabels:               map[string]string{"app.kubernetes.io/managed-by": "cert-manager-cainjector"},
+		})
+}
+
+// leaderElectionEventRecorders adapts an EventBroadcaster for NewResourceLock.
+type leaderElectionEventRecorders struct {
+	record.EventBroadcaster
+}
+
+var _ recorder.Provider = leaderElectionEventRecorders{}
+
+func (r leaderElectionEventRecorders) GetEventRecorderFor(name string) record.EventRecorder {
+	return r.NewRecorder(kscheme.Scheme, corev1.EventSource{Component: name})
+}
+
+// GetEventRecorder is for the newer events API, which leader election does not use.
+func (r leaderElectionEventRecorders) GetEventRecorder(string) recorder.EventRecorder {
+	return nil
+}
+
+func runManager(ctx context.Context, opts *config.CAInjectorConfiguration, restConfig *rest.Config, leaderElectionLock resourcelock.Interface) error {
+	log := logf.FromContext(ctx)
 
 	var defaultNamespaces map[string]cache.Config
 	if opts.Namespace != "" {
@@ -148,15 +250,16 @@ func Run(opts *config.CAInjectorConfiguration, ctx context.Context) error {
 				},
 			},
 			LeaderElection:                opts.LeaderElectionConfig.Enabled,
-			LeaderElectionNamespace:       opts.LeaderElectionConfig.Namespace,
-			LeaderElectionID:              "cert-manager-cainjector-leader-election",
+			LeaderElectionID:              leaderElectionID,
 			LeaderElectionReleaseOnCancel: true,
-			LeaderElectionLabels:          map[string]string{"app.kubernetes.io/managed-by": "cert-manager-cainjector"},
-			LeaderElectionResourceLock:    resourcelock.LeasesResourceLock,
 			LeaseDuration:                 &opts.LeaderElectionConfig.LeaseDuration,
 			RenewDeadline:                 &opts.LeaderElectionConfig.RenewDeadline,
 			RetryPeriod:                   &opts.LeaderElectionConfig.RetryPeriod,
 			Metrics:                       *metricsServerOptions,
+
+			// Despite its documentation, the manager still uses the ID and
+			// the durations above when it is given a lock.
+			LeaderElectionResourceLockInterface: leaderElectionLock,
 		})
 	if err != nil {
 		return fmt.Errorf("error creating manager: %v", err)

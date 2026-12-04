@@ -31,6 +31,7 @@ import (
 	"github.com/cert-manager/cert-manager/pkg/util/configfile"
 	utilfeature "github.com/cert-manager/cert-manager/pkg/util/feature"
 	"github.com/spf13/cobra"
+	"k8s.io/utils/clock"
 
 	"github.com/cert-manager/cert-manager/cainjector-binary/app/options"
 )
@@ -46,7 +47,7 @@ func NewCAInjectorCommand(ctx context.Context) *cobra.Command {
 			versionInfo := util.VersionInfo()
 			log.Info("starting cert-manager ca-injector", "version", versionInfo.GitVersion, "git_commit", versionInfo.GitCommit, "go_version", versionInfo.GoVersion, "platform", versionInfo.Platform)
 
-			return Run(cfg, ctx)
+			return Run(cfg, ctx, clock.RealClock{})
 		},
 		os.Args[1:],
 	)

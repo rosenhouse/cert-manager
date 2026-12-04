@@ -8,10 +8,13 @@ go 1.27.3
 
 replace github.com/cert-manager/cert-manager => ../../
 
+replace github.com/cert-manager/cert-manager/cainjector-binary => ../../cmd/cainjector/
+
 replace github.com/cert-manager/cert-manager/webhook-binary => ../../cmd/webhook/
 
 require (
 	github.com/cert-manager/cert-manager v0.0.0-00010101000000-000000000000
+	github.com/cert-manager/cert-manager/cainjector-binary v0.0.0-00010101000000-000000000000
 	github.com/go-logr/logr v1.4.4
 	github.com/google/go-cmp v0.7.0
 	github.com/miekg/dns v1.1.73
