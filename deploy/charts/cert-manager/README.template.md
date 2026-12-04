@@ -1666,11 +1666,13 @@ Create network policies for the cainjector.
 > - ports:
 >     - port: http-metrics
 >       protocol: TCP
+>     - port: http-healthz
+>       protocol: TCP
 > ```
 
 Ingress rule for the webhook cainjector policy.  
 By default all pods are allowed access to:  
-  http-metrics port
+  http-metrics and http-healthz ports
 
 #### **cainjector.networkPolicy.egress** ~ `array`
 > Default value:
@@ -1776,6 +1778,21 @@ requests:
 ```
 
 For more information, see [Resource Management for Pods and Containers](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/).
+#### **cainjector.livenessProbe** ~ `object`
+> Default value:
+> ```yaml
+> enabled: true
+> failureThreshold: 8
+> initialDelaySeconds: 10
+> periodSeconds: 10
+> successThreshold: 1
+> timeoutSeconds: 15
+> ```
+
+LivenessProbe settings for the cainjector container of the cainjector Pod.  
+  
+This is enabled by default, in order to restart cainjector if its healthz server stops responding, or if it is the leader and stops renewing its leader election lease but fails to exit. LivenessProbe durations and thresholds are the same as those of the controller.
+
 #### **cainjector.nodeSelector** ~ `object`
 > Default value:
 > ```yaml

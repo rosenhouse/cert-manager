@@ -311,6 +311,9 @@
         "image": {
           "$ref": "#/$defs/helm-values.cainjector.image"
         },
+        "livenessProbe": {
+          "$ref": "#/$defs/helm-values.cainjector.livenessProbe"
+        },
         "networkPolicy": {
           "$ref": "#/$defs/helm-values.cainjector.networkPolicy"
         },
@@ -474,6 +477,18 @@
       "description": "Override the image tag to deploy by setting this variable. If no value is set, the chart's appVersion will be used.",
       "type": "string"
     },
+    "helm-values.cainjector.livenessProbe": {
+      "default": {
+        "enabled": true,
+        "failureThreshold": 8,
+        "initialDelaySeconds": 10,
+        "periodSeconds": 10,
+        "successThreshold": 1,
+        "timeoutSeconds": 15
+      },
+      "description": "LivenessProbe settings for the cainjector container of the cainjector Pod.\n\nThis is enabled by default, in order to restart cainjector if its healthz server stops responding, or if it is the leader and stops renewing its leader election lease but fails to exit. LivenessProbe durations and thresholds are the same as those of the controller.",
+      "type": "object"
+    },
     "helm-values.cainjector.networkPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -532,11 +547,15 @@
             {
               "port": "http-metrics",
               "protocol": "TCP"
+            },
+            {
+              "port": "http-healthz",
+              "protocol": "TCP"
             }
           ]
         }
       ],
-      "description": "Ingress rule for the webhook cainjector policy.\nBy default all pods are allowed access to:\n  http-metrics port",
+      "description": "Ingress rule for the webhook cainjector policy.\nBy default all pods are allowed access to:\n  http-metrics and http-healthz ports",
       "items": {},
       "type": "array"
     },
