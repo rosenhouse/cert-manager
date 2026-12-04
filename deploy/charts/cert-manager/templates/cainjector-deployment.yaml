@@ -103,12 +103,15 @@ spec:
           {{- if not .Values.prometheus.enabled }}
           - --metrics-listen-address=0
           {{- end }}
-          {{- if .Values.prometheus.enabled }}
           ports:
+          {{- if .Values.prometheus.enabled }}
           - containerPort: 9402
             name: http-metrics
             protocol: TCP
           {{- end }}
+          - containerPort: 9403
+            name: http-healthz
+            protocol: TCP
           env:
           - name: POD_NAMESPACE
             valueFrom:
@@ -124,6 +127,20 @@ spec:
           {{- with .Values.cainjector.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.cainjector.livenessProbe }}
+          {{- if .enabled }}
+          livenessProbe:
+            httpGet:
+              port: http-healthz
+              path: /livez
+              scheme: HTTP
+            initialDelaySeconds: {{ .initialDelaySeconds }}
+            periodSeconds: {{ .periodSeconds }}
+            timeoutSeconds: {{ .timeoutSeconds }}
+            successThreshold: {{ .successThreshold }}
+            failureThreshold: {{ .failureThreshold }}
+          {{- end }}
           {{- end }}
           {{- if or .Values.cainjector.config .Values.cainjector.volumeMounts }}
           volumeMounts:

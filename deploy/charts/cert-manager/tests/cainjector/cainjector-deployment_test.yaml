@@ -27,3 +27,39 @@ tests:
     - equal:
         path: spec.template.spec.runtimeClassName
         value: something
+  - it: should have a liveness probe by default, which calls the healthz server
+    asserts:
+    - equal:
+        path: spec.template.spec.containers[0].livenessProbe
+        value:
+          httpGet:
+            port: http-healthz
+            path: /livez
+            scheme: HTTP
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 15
+          successThreshold: 1
+          failureThreshold: 8
+    - contains:
+        path: spec.template.spec.containers[0].ports
+        content:
+          containerPort: 9403
+          name: http-healthz
+          protocol: TCP
+  - it: should not have a liveness probe when it is disabled
+    set:
+      cainjector.livenessProbe.enabled: false
+    asserts:
+    - notExists:
+        path: spec.template.spec.containers[0].livenessProbe
+  - it: should have the healthz port when the metrics port is disabled
+    set:
+      prometheus.enabled: false
+    asserts:
+    - equal:
+        path: spec.template.spec.containers[0].ports
+        value:
+        - containerPort: 9403
+          name: http-healthz
+          protocol: TCP

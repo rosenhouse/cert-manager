@@ -1268,11 +1268,13 @@ cainjector:
 
     # Ingress rule for the webhook cainjector policy.
     # By default all pods are allowed access to:
-    #   http-metrics port
+    #   http-metrics and http-healthz ports
     # +docs:property
     ingress:
     - ports:
       - port: http-metrics
+        protocol: TCP
+      - port: http-healthz
         protocol: TCP
 
     # Egress rule for the cainjector network policy. By default, it allows all
@@ -1362,6 +1364,21 @@ cainjector:
   # For more information, see [Resource Management for Pods and Containers](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/).
   resources: {}
 
+  # LivenessProbe settings for the cainjector container of the cainjector Pod.
+  #
+  # This is enabled by default, in order to restart cainjector if its healthz
+  # server stops responding, or if it is the leader and stops renewing its
+  # leader election lease but fails to exit.
+  # LivenessProbe durations and thresholds are the same as those of the
+  # controller.
+  # +docs:property
+  livenessProbe:
+    enabled: true
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 15
+    successThreshold: 1
+    failureThreshold: 8
 
   # The nodeSelector on Pods tells Kubernetes to schedule Pods on the nodes with
   # matching labels.
